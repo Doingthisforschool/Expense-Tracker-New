@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Expense Tracker</title>
+
+  <!-- PWA Meta Tags -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Expenses" />
+  <meta name="theme-color" content="#1a4d2e" />
+  <link rel="apple-touch-icon" href="/icon-180.png" />
+  <link rel="manifest" href="/manifest.json" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; background: #1a4d2e; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; }
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; }
+    input[type="number"] { -moz-appearance: textfield; }
+    ::-webkit-scrollbar { width: 0; }
+    #root { background: #fff; min-height: 100dvh; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const G = { dark:'#1a4d2e', mid:'#2d7a4f', accent:'#52b788', pale:'#f0faf4', red:'#dc2626' };
+const f = "'Plus Jakarta Sans', system-ui, sans-serif";
+
+function getMonday(d=new Date()){const date=new Date(d);const day=date.getDay();date.setDate(date.getDate()-(day===0?6:day-1));date.setHours(0,0,0,0);return date;}
+function weekKey(d=new Date()){return getMonday(d).toISOString().slice(0,10);}
+function fmtDate(s){return new Date(s+'T12:00:00').toLocaleDateString('en-NZ',{day:'numeric',month:'short'});}
+function todayStr(){return new Date().toISOString().slice(0,10);}
+function nzd(n){return '$'+Math.abs(n).toFixed(2);}
+function getMonSun(k){const mon=new Date(k+'T12:00:00');const sun=new Date(mon);sun.setDate(sun.getDate()+6);return `${fmtDate(k)} – ${fmtDate(sun.toISOString().slice(0,10))}`;}
+
+function load(key,def){try{const v=localStorage.getItem(key);return v!=null?JSON.parse(v):def;}catch{return def;}}
+function save(key,val){try{localStorage.setItem(key,JSON.stringify(val));}catch{}}
+
+function App(){
+  const [expenses,setExpenses]=useState(()=>load('exp',[]));
+  const [budget,setBudget]=useState(()=>load('bud',0));
+  const [tab,setTab]=useState('week');
+  const [showAdd,setShowAdd]=useState(false);
+  const [showBudget,setShowBudget]=useState(false);
+  const [showSettings,setShowSettings]=useState(false);
+  const [form,setForm]=useState({date:todayStr(),desc:'',amount:''});
+  const [budgetDraft,setBudgetDraft]=useState('');
+  const [toast,setToast]=useState(null);
+  const fileRef=useRef();
+
+  useEffect(()=>{save('exp',expenses);},[expenses]);
+  useEffect(()=>{save('bud',budget);},[budget]);
+
+  function showToast(msg,ok=true){setToast({msg,ok});setTimeout(()=>setToast(null),3000);}
+
+  const thisWeek=weekKey();
+  const weekExp=expenses.filter(e=>weekKey(new Date(e.date+'T12:00:00'))===thisWeek);
+  const totalSpent=weekExp.reduce((s,e)=>s+e.amount,0);
+  const remaining=budget-totalSpent;
+  const pct=budget>0?Math.min(100,(totalSpent/budget)*100):0;
+  const over=budget>0&&remaining<0;
+  const today=todayStr();
+  const todayExp=weekExp.filter(e=>e.date===today);
+  const todayTotal=todayExp.reduce((s,e)=>s+e.amount,0);
+
+  const sorted=[...weekExp].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id);
+  let running=0;
+  const rows=sorted.map(e=>{running+=e.amount;return{...e,running,left:budget>0?budget-running:null};});
+
+  const allGroups={};
+  expenses.forEach(e=>{const k=weekKey(new Date(e.date+'T12:00:00'));if(!allGroups[k])allGroups[k]=[];allGroups[k].push(e);});
+  const pastWeeks=Object.entries(allGroups).filter(([k])=>k!==thisWeek).sort(([a],[b])=>b.localeCompare(a));
+
+  function addExpense(){
+    if(!form.desc.trim()||!form.amount||!form.date)return;
+    setExpenses(p=>[...p,{id:Date.now(),date:form.date,description:form.desc.trim(),amount:parseFloat(form.amount)}]);
+    setShowAdd(false);
+    setForm({date:todayStr(),desc:'',amount:''});
+  }
+
+  function saveBudget(){const v=parseFloat(budgetDraft);if(!isNaN(v)&&v>0)setBudget(v);setShowBudget(false);}
+
+  function deleteExpense(id){setExpenses(p=>p.filter(e=>e.id!==id));}
+
+  function exportData(){
+    const data={expenses,budget,exportedAt:new Date().toISOString(),version:1};
+    const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url;a.download=`expenses-backup-${todayStr()}.json`;
+    a.click();URL.revokeObjectURL(url);
+    showToast('Backup downloaded ✓');
+  }
+
+  function importData(e){
+    const file=e.target.files[0];
+    if(!file)return;
+    const reader=new FileReader();
+    reader.onload=ev=>{
+      try{
+        const data=JSON.parse(ev.target.result);
+        if(data.expenses&&Array.isArray(data.expenses)){
+          setExpenses(data.expenses);
+          if(data.budget&&data.budget>0)setBudget(data.budget);
+          showToast(`Restored ${data.expenses.length} expenses ✓`);
+          setShowSettings(false);
+        }else{showToast('Invalid backup file','err');}
+      }catch{showToast('Could not read file','err');}
+    };
+    reader.readAsText(file);
+    e.target.value='';
+  }
+
+  function clearAll(){
+    if(window.confirm('Delete ALL data? This cannot be undone.')){
+      setExpenses([]);setBudget(0);
+      showToast('All data cleared');setShowSettings(false);
+    }
+  }
+
+  const inputSt={padding:'0.875rem 1rem',border:'1.5px solid #e5e7eb',borderRadius:12,fontSize:15,color:'#111827',outline:'none',fontFamily:f,background:'#fafafa',width:'100%'};
+  const safeTop='max(1.5rem, env(safe-area-inset-top) + 0.75rem)';
+  const safePad='calc(2rem + env(safe-area-inset-bottom))';
+
+  return(
+    <div style={{fontFamily:f,maxWidth:430,margin:'0 auto',minHeight:'100dvh',background:'#fff',position:'relative'}}>
+
+      {/* Toast */}
+      {toast&&<div style={{position:'fixed',top:'max(1rem, env(safe-area-inset-top) + 0.5rem)',left:'50%',transform:'translateX(-50%)',zIndex:999,background:toast.ok===true?G.dark:'#dc2626',color:'#fff',padding:'0.6rem 1.25rem',borderRadius:50,fontSize:13,fontWeight:600,fontFamily:f,whiteSpace:'nowrap',boxShadow:'0 4px 16px rgba(0,0,0,0.2)'}}>{toast.msg}</div>}
+
+      {/* Header */}
+      <div style={{background:G.dark,padding:`${safeTop} 1.25rem 1.25rem`,color:'#fff'}}>
+        <div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',marginBottom:'1rem'}}>
+          <div>
+            <p style={{margin:0,fontSize:11,opacity:0.65,letterSpacing:'0.08em',textTransform:'uppercase'}}>Weekly</p>
+            <h1 style={{margin:0,fontSize:24,fontWeight:700,letterSpacing:'-0.3px',fontFamily:f}}>Expense Tracker</h1>
+          </div>
+          <div style={{display:'flex',gap:8,marginTop:4}}>
+            <button onClick={()=>{setBudgetDraft(budget>0?String(budget):'');setShowBudget(true);}}
+              style={{background:'rgba(255,255,255,0.15)',border:'1px solid rgba(255,255,255,0.2)',borderRadius:20,padding:'6px 14px',color:'#fff',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:f}}>
+              {budget>0?`NZD ${nzd(budget)}`:'Set Budget'}
+            </button>
+            <button onClick={()=>setShowSettings(true)}
+              style={{background:'rgba(255,255,255,0.15)',border:'1px solid rgba(255,255,255,0.2)',borderRadius:20,width:34,height:34,color:'#fff',fontSize:16,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',fontFamily:f}}>
+              ⚙
+            </button>
+          </div>
+        </div>
+        {budget>0?(
+          <>
+            <div style={{display:'flex',gap:12,marginBottom:'0.9rem'}}>
+              {[['Spent',nzd(totalSpent),'#fff'],[over?'Over Budget':'Remaining',over?`-${nzd(Math.abs(remaining))}`:nzd(remaining),over?'#fca5a5':'#86efac']].map(([label,val,col],i)=>(
+                <div key={i} style={{flex:1,background:i===1&&over?'rgba(220,38,38,0.2)':'rgba(255,255,255,0.1)',borderRadius:12,padding:'0.75rem'}}>
+                  <p style={{margin:0,fontSize:11,opacity:0.65,textTransform:'uppercase',letterSpacing:'0.06em'}}>{label}</p>
+                  <p style={{margin:'4px 0 0',fontSize:22,fontWeight:700,color:col}}>{val}</p>
+                </div>
+              ))}
+            </div>
+            <div style={{height:5,background:'rgba(255,255,255,0.2)',borderRadius:10,overflow:'hidden'}}>
+              <div style={{height:'100%',width:`${pct}%`,background:over?'#fca5a5':G.accent,borderRadius:10,transition:'width 0.4s'}}/>
+            </div>
+          </>
+        ):<p style={{margin:0,opacity:0.5,fontSize:13}}>Tap "Set Budget" to get started</p>}
+      </div>
+
+      {/* Tabs */}
+      <div style={{display:'flex',borderBottom:'1px solid #e5e7eb'}}>
+        {[['week','This Week'],['history','History']].map(([key,label])=>(
+          <button key={key} onClick={()=>setTab(key)}
+            style={{flex:1,padding:'0.8rem',background:'none',border:'none',borderBottom:`2.5px solid ${tab===key?G.dark:'transparent'}`,cursor:'pointer',fontSize:14,fontWeight:tab===key?700:400,color:tab===key?G.dark:'#6b7280',fontFamily:f}}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* This Week */}
+      {tab==='week'&&(
+        <div style={{paddingBottom:110}}>
+          <div style={{padding:'1rem 1.25rem',background:G.pale,borderBottom:'1px solid #e5e7eb'}}>
+            <p style={{margin:'0 0 8px',fontSize:11,color:G.mid,fontWeight:700,textTransform:'uppercase',letterSpacing:'0.07em'}}>Today · {fmtDate(today)}</p>
+            {todayExp.length===0
+              ?<p style={{margin:0,color:'#9ca3af',fontSize:14}}>No expenses yet today</p>
+              :<>
+                {todayExp.map(e=>(
+                  <div key={e.id} style={{display:'flex',justifyContent:'space-between',padding:'4px 0',fontSize:14}}>
+                    <span style={{color:'#374151'}}>{e.description}</span>
+                    <span style={{fontWeight:600,color:G.dark}}>{nzd(e.amount)}</span>
+                  </div>
+                ))}
+                <div style={{borderTop:'1px solid #bbf7d0',marginTop:8,paddingTop:8,display:'flex',justifyContent:'space-between',fontSize:14}}>
+                  <span style={{color:G.mid,fontWeight:600}}>Today's total</span>
+                  <span style={{fontWeight:700,color:G.dark}}>{nzd(todayTotal)}</span>
+                </div>
+              </>}
+          </div>
+
+          <div style={{padding:'0.85rem 1.25rem 0.5rem'}}>
+            <p style={{margin:0,fontSize:11,color:'#9ca3af',fontWeight:700,textTransform:'uppercase',letterSpacing:'0.07em'}}>Weekly Log · {getMonSun(thisWeek)}</p>
+          </div>
+
+          {rows.length===0
+            ?<div style={{textAlign:'center',padding:'3rem 2rem',color:'#9ca3af'}}>
+                <div style={{fontSize:40,marginBottom:12}}>📋</div>
+                <p style={{margin:0,fontSize:15,color:'#6b7280',fontWeight:500}}>No expenses this week</p>
+                <p style={{margin:'4px 0 0',fontSize:13}}>Tap + to add your first one</p>
+              </div>
+            :<div style={{overflowX:'auto'}}>
+                <table style={{width:'100%',borderCollapse:'collapse',fontSize:12,tableLayout:'fixed',minWidth:360}}>
+                  <colgroup>
+                    <col style={{width:'13%'}}/><col style={{width:'30%'}}/>
+                    <col style={{width:'16%'}}/><col style={{width:'18%'}}/>
+                    <col style={{width:'18%'}}/><col style={{width:'5%'}}/>
+                  </colgroup>
+                  <thead>
+                    <tr style={{background:'#f9fafb',borderBottom:'1px solid #e5e7eb'}}>
+                      {['Date','Description','Cost','Running','Left',''].map((h,i)=>(
+                        <th key={i} style={{padding:'9px 6px',textAlign:'left',color:'#9ca3af',fontWeight:700,fontSize:10,textTransform:'uppercase',letterSpacing:'0.06em',fontFamily:f}}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((e,i)=>(
+                      <tr key={e.id} style={{background:i%2===0?'#fff':'#fafafa',borderBottom:'1px solid #f3f4f6'}}>
+                        <td style={{padding:'10px 6px',color:'#9ca3af',whiteSpace:'nowrap',fontSize:11}}>{fmtDate(e.date)}</td>
+                        <td style={{padding:'10px 6px',color:'#111827',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontWeight:500}}>{e.description}</td>
+                        <td style={{padding:'10px 6px',color:G.dark,fontWeight:700}}>{nzd(e.amount)}</td>
+                        <td style={{padding:'10px 6px',color:'#6b7280'}}>{nzd(e.running)}</td>
+                        <td style={{padding:'10px 6px',color:e.left!==null&&e.left<0?G.red:G.accent,fontWeight:e.left!==null&&e.left<0?700:500}}>
+                          {e.left!==null?(e.left<0?`-${nzd(Math.abs(e.left))}`:nzd(e.left)):'—'}
+                        </td>
+                        <td style={{padding:'10px 4px',textAlign:'center'}}>
+                          <button onClick={()=>deleteExpense(e.id)} style={{background:'none',border:'none',cursor:'pointer',fontSize:13,color:'#d1d5db',padding:0}}>✕</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>}
+        </div>
+      )}
+
+      {/* History */}
+      {tab==='history'&&(
+        <div style={{padding:'1rem 1.25rem',paddingBottom:110}}>
+          {pastWeeks.length===0
+            ?<div style={{textAlign:'center',padding:'3rem 2rem'}}>
+                <div style={{fontSize:40,marginBottom:12}}>📅</div>
+                <p style={{margin:0,fontSize:15,color:'#6b7280',fontWeight:500}}>No history yet</p>
+                <p style={{margin:'4px 0 0',fontSize:13,color:'#9ca3af'}}>Past weeks appear here after Monday resets</p>
+              </div>
+            :pastWeeks.map(([k,exps])=>{
+                const total=exps.reduce((s,e)=>s+e.amount,0);
+                const ws=[...exps].sort((a,b)=>a.date.localeCompare(b.date));
+                return(
+                  <div key={k} style={{marginBottom:'1rem',border:'1px solid #e5e7eb',borderRadius:14,overflow:'hidden'}}>
+                    <div style={{background:G.dark,padding:'0.75rem 1rem',display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                      <span style={{color:'#fff',fontSize:13,fontWeight:600}}>{getMonSun(k)}</span>
+                      <span style={{color:G.accent,fontSize:15,fontWeight:700}}>{nzd(total)}</span>
+                    </div>
+                    {ws.map((e,i)=>(
+                      <div key={e.id} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'9px 1rem',borderBottom:i<ws.length-1?'1px solid #f3f4f6':'none',fontSize:13}}>
+                        <div style={{display:'flex',alignItems:'center',gap:8,overflow:'hidden'}}>
+                          <span style={{color:'#9ca3af',fontSize:11,whiteSpace:'nowrap',flexShrink:0}}>{fmtDate(e.date)}</span>
+                          <span style={{color:'#374151',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{e.description}</span>
+                        </div>
+                        <span style={{color:G.dark,fontWeight:700,flexShrink:0,marginLeft:8}}>{nzd(e.amount)}</span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+        </div>
+      )}
+
+      {/* Floating + */}
+      <div style={{position:'fixed',bottom:0,left:'50%',transform:'translateX(-50%)',width:'100%',maxWidth:430,padding:`1rem 1.5rem ${safePad}`,background:'linear-gradient(to top, rgba(255,255,255,1) 60%, rgba(255,255,255,0))',zIndex:50}}>
+        <button onClick={()=>{setForm({date:todayStr(),desc:'',amount:''});setShowAdd(true);}}
+          style={{display:'block',width:'100%',padding:'1rem',background:G.dark,color:'#fff',border:'none',borderRadius:50,fontSize:22,fontWeight:700,cursor:'pointer',boxShadow:'0 6px 24px rgba(26,77,46,0.4)',fontFamily:f}}>
+          +
+        </button>
+      </div>
+
+      {/* Add Expense Modal */}
+      {showAdd&&(
+        <div style={{position:'fixed',inset:0,zIndex:100}}>
+          <div style={{position:'absolute',inset:0,background:'rgba(0,0,0,0.5)'}} onClick={()=>setShowAdd(false)}/>
+          <div style={{position:'absolute',bottom:0,left:0,right:0,height:'90%',background:'#fff',borderRadius:'22px 22px 0 0',padding:`1.5rem 1.5rem ${safePad}`,display:'flex',flexDirection:'column',fontFamily:f}}>
+            <div style={{width:40,height:4,background:'#e5e7eb',borderRadius:2,margin:'-0.5rem auto 1.25rem'}}/>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'1.75rem'}}>
+              <h2 style={{margin:0,fontSize:22,fontWeight:700,color:G.dark,fontFamily:f}}>Add Expense</h2>
+              <button onClick={()=>setShowAdd(false)} style={{background:'#f3f4f6',border:'none',borderRadius:50,width:34,height:34,cursor:'pointer',fontSize:14,color:'#6b7280',fontFamily:f}}>✕</button>
+            </div>
+            <label style={{fontSize:12,color:'#6b7280',fontWeight:700,textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:6}}>Date</label>
+            <input type="date" value={form.date} onChange={e=>setForm(p=>({...p,date:e.target.value}))} style={{...inputSt,marginBottom:'1.25rem'}}/>
+            <label style={{fontSize:12,color:'#6b7280',fontWeight:700,textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:6}}>Description</label>
+            <input type="text" value={form.desc} onChange={e=>setForm(p=>({...p,desc:e.target.value}))} placeholder="e.g. Coffee, Groceries, Petrol…" style={{...inputSt,marginBottom:'1.25rem'}}/>
+            <label style={{fontSize:12,color:'#6b7280',fontWeight:700,textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:6}}>Amount (NZD)</label>
+            <div style={{display:'flex',alignItems:'center',border:'1.5px solid #e5e7eb',borderRadius:12,overflow:'hidden',marginBottom:'2rem',background:'#fafafa'}}>
+              <span style={{padding:'0 1rem',color:'#9ca3af',fontSize:18,fontWeight:600,borderRight:'1px solid #e5e7eb',alignSelf:'stretch',display:'flex',alignItems:'center'}}>$</span>
+              <input type="number" value={form.amount} onChange={e=>setForm(p=>({...p,amount:e.target.value}))} placeholder="0.00" step="0.01" min="0" style={{flex:1,padding:'0.875rem 1rem',border:'none',fontSize:18,color:'#111827',outline:'none',fontFamily:f,fontWeight:600,background:'transparent'}}/>
+            </div>
+            <div style={{flex:1}}/>
+            <div style={{display:'flex',justifyContent:'flex-end',gap:10}}>
+              <button onClick={()=>setShowAdd(false)} style={{padding:'0.75rem 1.5rem',background:'#f3f4f6',border:'none',borderRadius:12,fontSize:14,fontWeight:600,color:'#6b7280',cursor:'pointer',fontFamily:f}}>Cancel</button>
+              <button onClick={addExpense} disabled={!form.desc.trim()||!form.amount||!form.date}
+                style={{padding:'0.75rem 1.75rem',background:(!form.desc.trim()||!form.amount||!form.date)?'#e5e7eb':G.dark,color:(!form.desc.trim()||!form.amount||!form.date)?'#9ca3af':'#fff',border:'none',borderRadius:12,fontSize:15,fontWeight:700,cursor:'pointer',fontFamily:f}}>
+                Add
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Budget Modal */}
+      {showBudget&&(
+        <div style={{position:'fixed',inset:0,zIndex:100,display:'flex',alignItems:'center',justifyContent:'center'}}>
+          <div style={{position:'absolute',inset:0,background:'rgba(0,0,0,0.5)'}} onClick={()=>setShowBudget(false)}/>
+          <div style={{position:'relative',background:'#fff',borderRadius:20,padding:'1.75rem',width:'85%',maxWidth:340,fontFamily:f}}>
+            <h2 style={{margin:'0 0 4px',fontSize:20,fontWeight:700,color:G.dark,fontFamily:f}}>Weekly Budget</h2>
+            <p style={{margin:'0 0 1.25rem',fontSize:13,color:'#6b7280'}}>Resets every Monday</p>
+            <div style={{display:'flex',alignItems:'center',border:'1.5px solid #e5e7eb',borderRadius:12,overflow:'hidden',marginBottom:'1.25rem',background:'#fafafa'}}>
+              <span style={{padding:'0 0.875rem',color:'#9ca3af',fontSize:18,fontWeight:600,borderRight:'1px solid #e5e7eb',alignSelf:'stretch',display:'flex',alignItems:'center'}}>$</span>
+              <input type="number" value={budgetDraft} onChange={e=>setBudgetDraft(e.target.value)} placeholder="e.g. 500.00" autoFocus onKeyDown={e=>e.key==='Enter'&&saveBudget()}
+                style={{flex:1,padding:'0.875rem 1rem',border:'none',fontSize:17,color:'#111827',outline:'none',fontFamily:f,fontWeight:600,background:'transparent'}}/>
+            </div>
+            <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+              <button onClick={()=>setShowBudget(false)} style={{padding:'0.7rem 1.25rem',background:'#f3f4f6',border:'none',borderRadius:10,cursor:'pointer',fontSize:14,fontFamily:f,fontWeight:600,color:'#6b7280'}}>Cancel</button>
+              <button onClick={saveBudget} style={{padding:'0.7rem 1.75rem',background:G.dark,color:'#fff',border:'none',borderRadius:10,cursor:'pointer',fontSize:14,fontFamily:f,fontWeight:700}}>Save</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Settings Modal */}
+      {showSettings&&(
+        <div style={{position:'fixed',inset:0,zIndex:100}}>
+          <div style={{position:'absolute',inset:0,background:'rgba(0,0,0,0.5)'}} onClick={()=>setShowSettings(false)}/>
+          <div style={{position:'absolute',bottom:0,left:0,right:0,height:'70%',background:'#fff',borderRadius:'22px 22px 0 0',padding:`1.5rem 1.5rem ${safePad}`,display:'flex',flexDirection:'column',fontFamily:f}}>
+            <div style={{width:40,height:4,background:'#e5e7eb',borderRadius:2,margin:'-0.5rem auto 1.25rem'}}/>
+            <h2 style={{margin:'0 0 1.5rem',fontSize:22,fontWeight:700,color:G.dark,fontFamily:f}}>Data & Backup</h2>
+
+            <div style={{background:G.pale,borderRadius:14,padding:'1rem 1.25rem',marginBottom:'1rem',border:`1px solid #bbf7d0`}}>
+              <p style={{margin:'0 0 4px',fontSize:13,fontWeight:700,color:G.dark}}>Your data is stored locally</p>
+              <p style={{margin:0,fontSize:13,color:'#6b7280',lineHeight:1.5}}>Data lives on this device. Back up regularly, especially before clearing your browser or switching devices.</p>
+            </div>
+
+            <p style={{margin:'0 0 12px',fontSize:12,color:'#9ca3af',fontWeight:700,textTransform:'uppercase',letterSpacing:'0.06em'}}>Backup</p>
+            <button onClick={exportData}
+              style={{display:'flex',alignItems:'center',gap:12,padding:'1rem 1.25rem',border:'1px solid #e5e7eb',borderRadius:12,background:'#fff',cursor:'pointer',fontFamily:f,marginBottom:10,width:'100%',textAlign:'left'}}>
+              <span style={{fontSize:22}}>📤</span>
+              <div>
+                <p style={{margin:0,fontSize:14,fontWeight:600,color:'#111827'}}>Export backup</p>
+                <p style={{margin:0,fontSize:12,color:'#6b7280'}}>Download all data as a JSON file</p>
+              </div>
+            </button>
+
+            <input type="file" ref={fileRef} accept=".json" onChange={importData} style={{display:'none'}}/>
+            <button onClick={()=>fileRef.current.click()}
+              style={{display:'flex',alignItems:'center',gap:12,padding:'1rem 1.25rem',border:'1px solid #e5e7eb',borderRadius:12,background:'#fff',cursor:'pointer',fontFamily:f,marginBottom:'1.5rem',width:'100%',textAlign:'left'}}>
+              <span style={{fontSize:22}}>📥</span>
+              <div>
+                <p style={{margin:0,fontSize:14,fontWeight:600,color:'#111827'}}>Restore from backup</p>
+                <p style={{margin:0,fontSize:12,color:'#6b7280'}}>Load a previously exported JSON file</p>
+              </div>
+            </button>
+
+            <div style={{flex:1}}/>
+            <button onClick={clearAll}
+              style={{padding:'0.875rem',background:'#fef2f2',border:'1px solid #fecaca',borderRadius:12,color:'#dc2626',fontSize:14,fontWeight:600,cursor:'pointer',fontFamily:f,width:'100%'}}>
+              🗑 Delete all data
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+<script>
+if('serviceWorker' in navigator){
+  window.addEventListener('load',()=>{
+    navigator.serviceWorker.register('/sw.js').catch(()=>{});
+  });
+}
+</script>
+</body>
+</html>
